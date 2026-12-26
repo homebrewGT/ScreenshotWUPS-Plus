@@ -1,0 +1,58 @@
+name: Build ScreenshotWUPS+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the v0.7.0 full release from main
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host test dependency
+        run: sudo apt-get update && sudo apt-get install -y libpng-dev
+      - name: Test uploads, captures and logging on the host
+        run: sh tests/build-host.sh
+      - name: Compile Wii U plugin
+        run: |
+          make -C vendor/mbedtls/library clean
+          rm -f build/client
+          docker build -t screenshot-discord-wups .
+          docker run --rm -v "$PWD:/project" -w /project screenshot-discord-wups make -j2
+          test -s screenshot.wps
+          bash package-community.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenshotWUPS-Plus-v0.7.0
+          path: dist/ScreenshotWUPS-Plus-v0.7.0/
+          if-no-files-found: error
+  publish:
+    if: inputs.publish && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenshotWUPS-Plus-v0.7.0
+          path: community
+      - name: Publish v0.7.0 from the checked build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          grep -q '^#define VERSION  *"v0.7.0"$' src/main.h
+          test -s community/screenshot.wps
+          test -s community/sd/wiiu/screenshot-discord/config.example.ini
+          (cd community && zip -qr ../ScreenshotWUPS-Plus-v0.7.0.zip .)
+          gh release create v0.7.0 ScreenshotWUPS-Plus-v0.7.0.zip --target "$GITHUB_SHA" --title "ScreenshotWUPS+ v0.7.0" --notes-file RELEASE.md --latest
