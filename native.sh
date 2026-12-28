@@ -75,7 +75,7 @@ make -j2 "${opts[@]}"
 [[ -s screenshot.wps ]] || fail "No plugin produced."
 mkdir -p "$project/native-output"
 cp screenshot.wps "$project/native-output/screenshot.wps"
-echo "v0.7.0 output size in bytes: $(wc -c < screenshot.wps)"
+echo "v0.7.1 output size in bytes: $(wc -c < screenshot.wps)"
 if [[ -f screenshot.elf ]] && command -v powerpc-eabi-size >/dev/null; then
     powerpc-eabi-size screenshot.elf || true
 fi

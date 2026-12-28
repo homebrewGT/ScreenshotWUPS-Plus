@@ -1,6 +1,6 @@
 # Native Wii U development on Windows
 
-This is the full ScreenshotWUPS+ v0.7.0 source with Windows devkitPro setup and native build scripts. Keep this extracted copy separate from any Docker build. It contains no webhook, seed or precompiled plugin.
+This is the full ScreenshotWUPS+ v0.7.1 source with Windows devkitPro setup and native build scripts. Keep this extracted copy separate from any Docker build. It contains no webhook, seed or precompiled plugin.
 
 1. If you already use devkitPro for Switch, reuse that installation. Otherwise install devkitPro for Windows from https://devkitpro.org/wiki/Getting_Started and select Wii U development. The default installation location is C:\devkitPro. Use a path without spaces for the SDK itself.
 2. Close other devkitPro terminals and package managers. Open the extracted folder and double-click **Setup-WiiU.cmd**. This uses the devkitPro MSYS2 shell and pacman. It requests a full update of the shared installation, so review any Switch or custom repository changes before accepting. It does not remove the Switch SDK or edit repository settings. At the wiiu-dev selection prompt press Enter for all members. If MSYS2 needs to restart, close it and repeat setup.

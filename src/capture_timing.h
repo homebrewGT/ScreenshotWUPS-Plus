@@ -4,6 +4,7 @@ namespace Discord {
 // Millisecond timestamps, local to a single console boot.
 struct CaptureTiming {
     uint32_t width, height;
+    char captureClock[16];
     int64_t request, copied, saving, encoding, queued;
     int64_t opened, buffered, encoded, closed, dirMs;
     int64_t blueMs, gpuMs, saveNoticeMs;
@@ -19,7 +20,11 @@ struct CaptureTiming {
         return index < writes && index < maxSpans ? spans[index].end-spans[index].start : 0;
     }
     int64_t saveDone;
-    bool newDir;
+    bool newDir, uploadQueued;
+    unsigned nanoChecks, nanoSubmitMs;
+    unsigned prepMs,layoutMs,cpuInvMs,copyMs,gpuInvMs,stampMs,submittedMs,retiredMs,readbackMs,scanMs,swapMs,gapMs;
+    bool targetReached;
+    const char *nanoDrop;
     int64_t firstOpenMs, retryOpenMs;
     int openError, retryError;
     struct FolderStep {

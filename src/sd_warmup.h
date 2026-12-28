@@ -76,7 +76,7 @@ inline void report(FILE *f, const Result &r, uint32_t first, uint32_t delay) {
     // A stall may still be in progress at close, before the next recorded swap.
     const auto head=FrameTrace::head.load(std::memory_order_acquire);
     const auto tail=head ? int32_t(uint32_t(r.end)-FrameTrace::ticks[(head-1)%FrameTrace::capacity].load()) : 0;
-    std::fprintf(f,"event=sd_warmup build=070 ok=%d error=%d cleanup_errno=%d bytes=%u delay_ms=%u start_ms=%u "
+    std::fprintf(f,"event=sd_warmup build=071 ok=%d error=%d cleanup_errno=%d bytes=%u delay_ms=%u start_ms=%u "
                    "open_ms=%u write_ms=%u flush_ms=%u close_ms=%u unlink_ms=%u total_ms=%u "
                    "base_n=%u base_peak_ms=%u base_over25=%u swaps=%u peak_ms=%u over25=%u last_swap_age_ms=%u title_id=%016llX game=%s\n",
         int(r.ok()),r.error,r.cleanup,unsigned(r.bytes),unsigned(delay),unsigned(uint32_t(r.start)-first),
@@ -95,7 +95,7 @@ void run(Clock now, const char *directory) {
     pending.cancel();
     if (RuntimeOptions::logging()) {
         std::snprintf(path,sizeof(path),"%sdebug-v04.log",directory);
-        if (auto *f=std::fopen(path,"a")) {
+        if (auto *f=std::fopen(RuntimeOptions::isNanoTitle() ? RuntimeOptions::nanoPath : path,"a")) {
             report(f,result,pending.first.load(),pending.delay.load());
             std::fclose(f);
         }

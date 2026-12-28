@@ -52,7 +52,7 @@ int main(){
     run(now,root.c_str());
     std::ifstream f(log);
     std::string s;
-    assert(getline(f,s) && s.find("event=sd_warmup build=070 ok=1")!=s.npos);
+    assert(getline(f,s) && s.find("event=sd_warmup build=071 ok=1")!=s.npos);
     assert(s.find("bytes=4096")!=s.npos && s.find("peak_ms=23 ")!=s.npos);
     assert(!getline(f,s));
     fs::remove(log);

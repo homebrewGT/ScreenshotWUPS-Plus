@@ -1,4 +1,4 @@
-# ScreenshotWUPS+ v0.7.0 for Wii U Aroma
+# ScreenshotWUPS+ v0.7.1 for Wii U Aroma
 
 **Upgrading an existing installation?** Keep your SD setup. See [UPDATE.md](UPDATE.md).
 
@@ -19,7 +19,7 @@ For an existing devkitPro installation, extract the source package to a fresh di
 
 With Docker Desktop running Linux containers, open PowerShell in this folder and run `.\Build.cmd`. The build uses the upstream devkitPPC container and writes **screenshot.wps** beside the script. Switch toolchains alone cannot build Wii U plugins.
 
-You can also download the **ScreenshotWUPS-Plus-v0.7.0** artifact from a successful **Build ScreenshotWUPS+** run. Extract screenshot.wps. Keep private files off GitHub.
+You can also download the **ScreenshotWUPS-Plus-v0.7.1** artifact from a successful **Build ScreenshotWUPS+** run. Extract screenshot.wps. Keep private files off GitHub.
 
 ## Set up once
 

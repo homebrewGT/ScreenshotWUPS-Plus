@@ -1,31 +1,27 @@
-# Upstream review draft
+# Review guide for ScreenshotWUPS maintainers
 
-Base commit [d6b2fc8](https://github.com/wiiu-env/ScreenshotWUPS/commit/d6b2fc846ba09dae10611495122fa5e99adf3970) in wiiu-env/ScreenshotWUPS. This is a local review draft. No upstream pull request is included.
+Based on [wiiu-env/ScreenshotWUPS d6b2fc8](https://github.com/wiiu-env/ScreenshotWUPS/commit/d6b2fc846ba09dae10611495122fa5e99adf3970). See [issue 28](https://github.com/wiiu-env/ScreenshotWUPS/issues/28).
 
-## Proposed title
+## Review the capture path first
 
-Add optional TV-first screenshot sharing and preserve lossless PNG saves
+1. Start with src/runtime_options.h and src/utils/utils.cpp. The six regional IDs select deferred readback. The Cave remains blocked if title identification disagrees. Other games retain the usual copy path.
+2. Follow a request through src/function_patcher.cpp, src/screenshot_utils.cpp and src/nano_async.h. Each screen owns one pending destination. Swaps poll a later GX2 submission and its retirement for up to 500 ms or 32 checks. This is a heuristic. The worker checks for unwritten pixels and drops suspect copies. A timed-out allocation stays quarantined until retirement, potentially for the rest of the title. The Cave also expires requests for a missing display.
+3. Inspect src/thread.cpp, src/upload_order.h and src/discord.cpp together. A paired request orders TV before GamePad, even if the GamePad buffer arrives first. The background uploader can send a RAM JPEG before the PNG finishes. Check SD and upload results independently. Busy presses in the two affected titles are rejected while work remains.
+4. The Nano-only observer in src/nano_socket_hooks.cpp forwards the original calls. A completed socket_lib_finish lets the uploader check local socket creation. Recovery requires EBUSY, native error 43 and the same cleanup token. The code does not force an AC connection. The purpose is screenshot delivery. Nintendo rankings and FTPiiU availability are independent.
+5. Sharing is optional. Review src/endpoint.cpp, src/direct.cpp and src/tls_build.h separately from vendor/mbedtls. Consider trust root updates, library maintenance, private seed provisioning, and consent to send images to a forwarding service. No real configuration, seed or hardware logs belong in this repository.
 
-## Proposed description
+## Real Wii U testing by homebrewGT
 
-This fork lets Aroma users opt into sending screenshots directly from Wii U to a Discord webhook or a ScreenUploader destination. Sharing starts disabled. For PNG captures, a background worker can send a RAM-only JPEG before local saving finishes. Each result is reported independently. On a paired capture, TV goes first. The TV-only shortcut accepts held gameplay buttons.
+| Build and scenario | Observation |
+| --- | --- |
+| Nano Assault Neo 28AH, cold boot | 40 images saved and 40 HTTP successes |
+| The Cave, Cave02 | 12 images saved and accepted. homebrewGT confirmed Discord delivery |
+| Combined RC5, Nano → The Cave → Nano, one boot | Six pairs, 12 SD saves, 12 HTTP 200 responses and zero outstanding jobs at each exit. Recovery ran in Nano only |
 
-The build includes Mbed TLS and a small root set. Review the dependency maintenance cost, private seed provisioning, certificate updates, consent and third-party forwarding before merging. Keep private setup files outside version control. The project retains the upstream license and the vendor license.
+homebrewGT also tested repeated presses, level transitions, Game Over, local saves, actual Discord posts and operation after reboot. Earlier regression testing included Mario Kart 8, Super Smash Bros. for Wii U, Axiom Verge and Xenoblade Chronicles X. The Cave stuttered during the 70-second baseline before any capture. A hitch in a demanding area of XCX was inconclusive.
 
-## Suggested review order
+An earlier Nano development build (28AF) hung near Game Over while FTPiiU was also being accessed. Later runs completed, but the cause was never isolated. Rapid capture attempts also caused hitches during development. These observations cover US games on development builds. The final packaging and logging cleanup have not had a separate console run.
 
-1. Input and capture lifecycle in function_patcher.cpp, screenshot_utils.cpp and thread.cpp. Check interaction with other TV shortcuts and low-refresh apps.
-2. PNG streaming, original-file fallback and worker priority. Compare actual 1080p memory pressure, SD stalls and failed writes.
-3. Destination parsing and transport in endpoint.cpp and direct.cpp. Review limits, certificate validation, shutdown and credential handling.
-4. Upload ordering and lifetime in upload_order.h and discord.cpp. Review queue saturation, disable-during-upload and log timing.
-5. Aroma options, SD setup, docs and host tests. Consider whether the maintainer prefers the transport in a separate plugin.
+## Automated checks
 
-## Before submitting
-
-Use a fresh branch from the base commit. Review the current source changes against upstream. Review the SD warmup defaults, title metadata logging and shutdown changes separately. Keep credentials, seeds, logs and local build outputs out of the diff. Run the host suite and console checks in UPDATE.md before submitting.
-
-## Testing notes for the pull request
-
-RC3 was exercised on hardware in Mario Kart 8, Super Smash Bros., Kirby and the Rainbow Curse, and Axiom Verge. All 30 recorded images saved and received HTTP 200 in the last multi-game run. The tester reported smooth gameplay, with some submission gaps recorded around loading. These results apply to RC3 only. v0.7.0 needs a separate hardware pass.
-
-Compare src, tests and Makefile with the upstream base before reviewing bundled dependencies. Include host results, a clean Wii U build, and observations from v0.7.0 before requesting upstream review.
+Run `sh tests/build-host.sh` on Linux with GCC, Make, Python 3, OpenSSL and libpng development headers. The pipeline harness uses simulated GX2, filesystem and network calls for all six IDs. It cannot measure console frame timing or prove GPU completion. Keep the host build separate from devkitPPC or clean the library before cross-compiling.

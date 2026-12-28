@@ -7,6 +7,9 @@ fs=(root/'src/thread.cpp').read_text()
 src=(root/'tests/pipeline_mock.inc').read_text()
 src=src.replace('// BODY_UPLOAD',net[net.index('namespace Discord {'):net.index('void start()')].replace('"fs:/vol/external01/wiiu/screenshot-discord/"','"./"')+net[net.index('Item enqueue('):net.index('// Called after')]+'\n}\n')
 src=src.replace('// BODY_FILES',fs[fs.index('namespace {'):fs.index('bool sendMessageToThread(')].replace('"fs:/vol/external01/wiiu/screenshot-discord/"','"./"'))
+gpu=(root/'src/screenshot_utils.cpp').read_text()
+mock=(root/'tests/nano_mock.inc').read_text()
+src=src.replace('// TEST_ASYNC',mock.replace('// ASYNC_CODE',gpu[gpu.index('namespace {\nstruct NanoSlot'):gpu.index('bool takeScreenshot(')]))
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'run.cpp'
     p.write_text(src)

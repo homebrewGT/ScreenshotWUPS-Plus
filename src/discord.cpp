@@ -1,3 +1,5 @@
+#include "nano_log.h"
+#include "nano_lifecycle.h"
 #include "sd_warmup.h"
 #include "discord.h"
 #include "direct.h"
@@ -11,6 +13,10 @@
 #include <cstring>
 #include <malloc.h>
 #include <new>
+#include <cerrno>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <nsysnet/_socket.h>
 
 namespace Discord {
 namespace {
@@ -29,7 +35,8 @@ void logStatus(int status, const Job &job, const Metrics &m, int64_t begin, int6
     const auto &t=job.time;
     const auto trace = FrameTrace::read(t.request, std::max(t.saveDone,finish), OSTicksToMilliseconds(OSGetSystemTime()), &t);
     auto ms=[](int64_t delta) { return delta>0 ? unsigned(delta) : 0u; };
-    if (FILE *f=fopen(DISCORD_DIR "debug-v04.log", "a")) {
+    NanoLogGuard lock(RuntimeOptions::asyncCapture());
+    if (FILE *f=fopen(RuntimeOptions::asyncCapture() ? RuntimeOptions::captureLog() : DISCORD_DIR "debug-v04.log", "a")) {
         fprintf(f, "pair=%u screen=%s status=%d mode=%s bytes=%ld reuse=%d kept=%d stale=%d "
                    "capture_ms=%u fs_wait_ms=%u pixels_ms=%u encode_sd_ms=%u queue_ms=%u pause_ms=%d "
                    "seed_ms=%u dns_ms=%u roots_ms=%u tcp_ms=%u tls_ms=%u send_ms=%u reply_ms=%u "
@@ -37,7 +44,7 @@ void logStatus(int status, const Job &job, const Metrics &m, int64_t begin, int6
                    "new_dir=%d dir_ms=%u open_ms=%u buffer_ms=%u encode_write_ms=%u close_ms=%u finish_ms=%u ram_jpeg=%d jpeg_ms=%u "
                    "green=%d green_call_ms=%u blue_call_ms=%u save_finish_ms=%u gpu_wait_ms=%u "
                    "base_n=%u base_peak_ms=%u swaps=%u peak_ms=%u peak_at_ms=%u over25=%u post_n=%u post_peak_ms=%u "
-                   "build=070 base_over25=%u png_bytes=%u png_start_ms=%u png_end_ms=%u png_work_ms=%u "
+                   "build=071 base_over25=%u png_bytes=%u png_start_ms=%u png_end_ms=%u png_work_ms=%u "
                    "write_count=%u write_ms=%u max_write_ms=%u max_write_at_ms=%u flush_ms=%u rests=%u rest_ms=%u "
                    "io_n=%u io_peak_ms=%u io_over25=%u other_n=%u other_peak_ms=%u other_over25=%u "
                    "block_bytes=%u slow_write_index=%u w1_ms=%u w2_ms=%u w3_ms=%u w4_ms=%u "
@@ -88,6 +95,25 @@ void logStatus(int status, const Job &job, const Metrics &m, int64_t begin, int6
             if (step.checked) fprintf(f," %s_parent_stat_ms=%u",name,ms(step.statMs));
             if (step.retried) fprintf(f," %s_retry_ms=%u %s_retry_errno=%d",name,ms(step.retryMs),name,step.retryError);
         }
+        if (RuntimeOptions::asyncCapture()) {
+            const auto net=FrameTrace::read(begin,finish,finish);
+            const char *stage=status>0?"http":status==DNS?"dns":status==Connect?"tcp":
+                status==TLS?"tls":status==Send?"send":status==Response?"reply":
+                status==Seed?"seed":status==Trust?"trust":status==File?"file":"other";
+            fprintf(f," probe=%s upload=queued stage=%s dns_attempts=%d dns_rc=%d dns_errno=%d"
+                      " socket_errno=%d tls_rc=%d verify=%u net_n=%u net_peak_ms=%u net_over25=%u"
+                      " submit_ms=%u async_ms=%u checks=%u prep_ms=%u layout_ms=%u cpu_inv_ms=%u copy_ms=%u gpu_inv_ms=%u"
+                      " stamp_ms=%u poll_sub_max_ms=%u poll_ret_max_ms=%u readback_ms=%u scan_max_ms=%u swap_max_ms=%u outside_max_ms=%u retired_at_decision=%d",
+                    "071",stage,m.dnsAttempts,m.dnsRc,m.dnsErr,
+                    m.socketError,m.tlsRc,m.verify,unsigned(net.during.samples),unsigned(net.during.peak),unsigned(net.during.over25),
+                    t.nanoSubmitMs,ms(t.gpuMs),t.nanoChecks,t.prepMs,t.layoutMs,t.cpuInvMs,t.copyMs,t.gpuInvMs,
+                    t.stampMs,t.submittedMs,t.retiredMs,t.readbackMs,t.scanMs,t.swapMs,t.gapMs,int(t.targetReached));
+            fprintf(f," capture_clock=%s ",t.captureClock);
+            fprintf(f," pre_socket=%d pre_errno=%d pre_native=%d reinit=%d post_socket=%d post_errno=%d post_native=%d restore_ms=%lld",
+                    m.beforeSocket,m.beforeErr,m.beforeNative,m.reinit,m.afterSocket,m.afterErr,m.afterNative,(long long)m.restoreMs);
+            fprintf(f," after_dns_socket=%d after_dns_errno=%d after_dns_native=%d after_dns_close=%d after_dns_ms=%lld",
+                    m.probeSocket,m.probeErr,m.probeNative,m.probeClose,(long long)m.probeMs);
+        }
         fprintf(f," title_id=%016llX game=%s width=%u height=%u request_ms=%lld\n",
                 (unsigned long long)RuntimeOptions::titleId,RuntimeOptions::game.c_str(),
                 unsigned(t.width),unsigned(t.height),(long long)t.request);
@@ -133,7 +159,43 @@ void report(int status, Job &job, const Metrics &metrics, int64_t begin, int64_t
     DEBUG_FUNCTION_LINE_ERR("No room for pending screenshot diagnostic");
 }
 
-bool sendOne(Job &job, PairConnection &connection, int gap) {
+// Only on the uploader thread. Never bind or connect either test socket.
+static int localCheck(int &err,int &native) {
+    errno=0;
+    const int fd=socket(AF_INET,SOCK_STREAM,0);
+    if(fd<0) {
+        err=errno;
+        native=RPLWRAP(socketlasterr)();
+        return 0;
+    }
+    if(close(fd)!=0) {err=errno;return -2;}
+    return 1;
+}
+
+// Run on the uploader, never in the game hook. A completed finish is
+// evidence to check local socket availability, not permission to reinit.
+// A DNS failure or an unavailable leaderboard alone cannot trigger this.
+static void checkAfterCleanup(Metrics &m,bool &checked) {
+    if(checked || !RuntimeOptions::isNanoTitle() || stopping.load() || !enabled()) return;
+    const auto token=NanoLife::cleanupToken();
+    if(!token) return;
+    checked=true;
+    const auto begin=milliseconds();
+    const int saved=errno;
+    m.beforeSocket=localCheck(m.beforeErr,m.beforeNative);
+    // Require the same cleanup event and both error indicators before touching
+    // shared library state. No finish call or attempt to force an AC connection.
+    if(m.beforeSocket==0 && m.beforeErr==EBUSY && m.beforeNative==43 &&
+       !stopping.load() && enabled() && NanoLife::cleanupToken()==token) {
+        m.reinit=1;
+        socket_lib_init();
+        m.afterSocket=localCheck(m.afterErr,m.afterNative);
+    }
+    m.restoreMs=milliseconds()-begin;
+    errno=saved;
+}
+
+bool sendOne(Job &job, PairConnection &connection, int gap,bool &checked) {
     if (stopping.load() || !enabled()) return false;
     auto begin = milliseconds();
     Metrics metrics{};
@@ -141,8 +203,29 @@ bool sendOne(Job &job, PairConnection &connection, int gap) {
     const auto *memory = static_cast<const char *>(job.jpeg.data.get());
     FILE *file = memory ? nullptr : fopen(job.path.c_str(), "rb");
     const char *ext = strrchr(job.path.c_str(), '.');
+    if(memory || file) checkAfterCleanup(metrics,checked);
+    if(stopping.load() || !enabled()) {
+        if(file) fclose(file);
+        return false;
+    }
     int status = upload(endpoint, file, memory ? "jpg" : (ext ? ext+1 : nullptr), job.tv, stopping,
                         milliseconds, DISCORD_DIR "seed.bin", &connection, job.tv && job.pair, &metrics, memory, job.jpeg.size);
+    // Only after the upload has already failed. Never connect or retry.
+    if(status==DNS && RuntimeOptions::logging() && RuntimeOptions::isNanoTitle() && !stopping.load() && enabled()) {
+        const int saved=errno;
+        const auto probeStart=milliseconds();
+        errno=0;
+        const int fd=socket(AF_INET,SOCK_STREAM,0);
+        metrics.probeSocket=fd>=0;
+        if(fd<0) {
+            metrics.probeErr=errno;
+            metrics.probeNative=RPLWRAP(socketlasterr)();
+        } else {
+            metrics.probeClose=close(fd)==0 ? 0 : errno;
+        }
+        metrics.probeMs=milliseconds()-probeStart;
+        errno=saved;
+    }
     if (file) fclose(file);
     // Neither partner matching nor a deferred timing report needs the payload.
     job.jpeg.data.reset();
@@ -179,8 +262,9 @@ int32_t run(int, Arg) {
     PairConnection connection;
     int64_t acceptedAt = 0;
     int paused = 0;
+    bool checked=false;
     auto send = [&](Job &job) {
-        bool ok = sendOne(job, connection, paused);
+        bool ok = sendOne(job, connection, paused,checked);
         if (job.tv && ok) acceptedAt = milliseconds();
         paused = 0;
         return ok;
@@ -224,6 +308,7 @@ bool wantsJpeg() { return enabled() && worker && !stopping.load() && endpoint.jp
 bool earlyUpload() { return wantsJpeg() && endpoint.early; }
 bool enabled() { return sharing.load(); }
 unsigned warmupDelay() {
+    if (RuntimeOptions::asyncCapture()) return 0;
     return enabled() && worker && !stopping.load()
         ? RuntimeOptions::delayFor(endpoint.warmup,endpoint.warmupSeconds) : 0;
 }
@@ -273,6 +358,7 @@ Item enqueue(const std::string &path, bool tv, uint32_t pair, CaptureTiming &tim
         if (!early) NotificationModule_AddErrorNotification("Not enough memory to queue upload.");
         return {};
     }
+    if (RuntimeOptions::asyncCapture()) job->trackNano();
     job->early = early;
     job->complete.store(!early);
     job->jpeg = std::move(jpeg);
@@ -286,6 +372,7 @@ Item enqueue(const std::string &path, bool tv, uint32_t pair, CaptureTiming &tim
         if (!early) NotificationModule_AddErrorNotification("Discord queue full. Saved on SD.");
         return {};
     }
+    time.uploadQueued = true;
     return writer;
 }
 

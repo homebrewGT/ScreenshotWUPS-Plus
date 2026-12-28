@@ -1,17 +1,17 @@
-# ScreenshotWUPS+ v0.7.0 upgrade and checks
+# ScreenshotWUPS+ v0.7.1 upgrade and checks
 
 Back up the existing plugin outside the plugins directory with the console off. Replace only `sd:/wiiu/environments/aroma/plugins/screenshot.wps`. Keep your own config.ini and seed.bin. Skip Configure-SD on upgrades. To roll back, restore the previous plugin.
 
 ## Settings
 
-Open **L + D-pad Down + Minus → ScreenshotWUPS+ v0.7.0**. Existing screenshot and community settings carry over. Check the upload destination before testing. Sharing requires both a valid private configuration and the Aroma switch.
+Open **L + D-pad Down + Minus → ScreenshotWUPS+ v0.7.1**. Existing screenshot and community settings carry over. Check the upload destination before testing. Sharing requires both a valid private configuration and the Aroma switch.
 
-* **SD warmup** has Use config.ini, On and Off. If sd_warmup is missing, v0.7.0 enables the delayed 4 KiB temporary write for configured uploads in eligible games. An explicit false is respected in file mode. Off cancels a pending warmup immediately.
+* **SD warmup** has Use config.ini, On and Off. If sd_warmup is missing, v0.7.1 enables the delayed 4 KiB temporary write for configured uploads in eligible games. An explicit false is respected in file mode. Off cancels a pending warmup immediately.
 * **Warmup delay** has Use config.ini, 15, 30, 45, 60 and 90 seconds. File mode accepts sd_warmup_delay from 10 through 300 seconds and otherwise uses 30. Restart the game after changes. No warmup runs on the Wii U Menu.
 * **Performance logging** follows keep_logs by default. On and Off override it. Fresh installs leave logging off. Turning it off retains previous logs.
 * Logs include game name, title ID and captured width and height. The request_ms field is a monotonic millisecond timestamp within the console boot. Treat logs as private gameplay history. The added fields stay local.
 
-## v0.7.0 checks on console
+## v0.7.1 checks on console
 
 1. Keep today's existing folder. Set logging On and select a 30-second warmup. Start Axiom Verge from a full shutdown, play for a minute, then capture three pairs. Confirm a single warmup row, the correct game and actual dimensions on both screens.
 2. Switch games and try a new dated directory. Check TV-first posts, PNG files and the ability to hold gameplay buttons during capture. Compare frame timing while driving in Mario Kart 8. Check a high-resolution title separately.
@@ -19,7 +19,7 @@ Open **L + D-pad Down + Minus → ScreenshotWUPS+ v0.7.0**. Existing screenshot 
 4. Turn warmup and logging Off and restart. Verify no new log entries and successful uploads. Disable uploads and confirm local-only saving. Test exiting and reopening a game while work is queued.
 5. Check that existing preferences survive a reboot. Return only the relevant diagnostic rows with private details removed.
 
-RC3 hardware observations do not validate v0.7.0. The first paired save in one Axiom Verge run dropped from 9.07 seconds to 0.95 seconds after warmup. Timing varies by card, game and workload. These tests cannot establish the filesystem's internal cause.
+Nano Assault Neo and The Cave skip warmup. With logging enabled, exit normally before retrieving sd:/wiiu/nano071.log or sd:/wiiu/cave071.log using Get-Nano-Log.cmd or Get-Cave-Log.cmd from the source tree. See [hardware results](UPSTREAM.md).
 
 ## What the worker does
 
@@ -27,11 +27,11 @@ The warmup runs once per eligible game launch with the plugin and configured upl
 
 The worker exclusively creates a temporary warmup-XXXXXXXX.tmp file in wiiu/screenshot-discord, writes 4096 zero bytes, flushes, closes and removes that file. It never posts this file. Avoid removing power while the SD card is active. Interrupted writes or removal failures can leave a temporary file. If a write has started it must complete, so a simultaneous screenshot or game exit can wait for the SD worker.
 
-With logging enabled, look for event=sd_warmup and build=070 in debug-v04.log. The row is appended after cleanup. ok=1 means the 4096-byte operation and cleanup succeeded. Check error and cleanup_errno on failure. Compare open_ms, write_ms, flush_ms, close_ms and unlink_ms. The measured total excludes appending the log itself. start_ms is relative to the first observed swap. The baseline uses the prior two seconds. swaps, peak_ms and over25 describe submission intervals observed during the probe. last_swap_age_ms helps flag gaps still in progress. A short test may have zero samples. A missing row can mean cancellation, disabled logging, an ineligible title or a logging error.
+With logging enabled, look for event=sd_warmup and build=071 in debug-v04.log. The row is appended after cleanup. ok=1 means the 4096-byte operation and cleanup succeeded. Check error and cleanup_errno on failure. Compare open_ms, write_ms, flush_ms, close_ms and unlink_ms. The measured total excludes appending the log itself. start_ms is relative to the first observed swap. The baseline uses the prior two seconds. swaps, peak_ms and over25 describe submission intervals observed during the probe. last_swap_age_ms helps flag gaps still in progress. A short test may have zero samples. A missing row can mean cancellation, disabled logging, an ineligible title or a logging error.
 
 ## Reading first-save timings
 
-Look for build=070. Compare sd_done_ms on both screens separately from total_ms. Compare the first TV line with the later TV lines.
+Look for build=071. Compare sd_done_ms on both screens separately from total_ms. Compare the first TV line with the later TV lines.
 
 * open_first_ms and open_retry_ms split the initial file open from the retry after directory creation. A missing path can produce a nonzero open_errno even on a successful save. Confirm sd_ok=1.
 * dir_ms includes all directory work. day_mkdir_ms is the first dated folder attempt. title_mkdir_ms, screenshots_mkdir_ms and wiiu_mkdir_ms only appear when needed. Each level has an errno, an optional parent_stat_ms for ambiguous errors and optional retry_ms and retry_errno after a missing parent is created.
@@ -46,7 +46,7 @@ A green notice means the service accepted that image. The SD save has its own no
 
 PNG writes remain at 64 KiB maximum. If the RAM JPEG fails or exceeds 1 MiB the uploader falls back to the successfully saved PNG. Setting jpeg_uploads = false also preserves the file-based route. A rejected early queue submission gets one retry after a successful save. A request sent to the server is never automatically retried. Secure connection setup still accesses seed.bin on the SD card. Slow SD access can delay networking.
 
-## Interpreting build=070
+## Interpreting build=071
 
 * early=1 indicates the RAM image was queued before the PNG save. sd_ok reports local save success independently from HTTP status. Log rows can be delayed until both results are available. Match rows by pair and screen.
 * upload_start_ms, body_start_ms, sd_start_ms and sd_done_ms are offsets from the button press. total_ms ends at the network result. both_done_ms ends at the later result.

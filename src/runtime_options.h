@@ -25,6 +25,29 @@ inline unsigned delayFor(bool configured, unsigned seconds) {
 }
 inline std::atomic<bool> fileLogging{false};
 inline void setMode(uint32_t mode) { logMode.store(mode<=Off ? mode : FromFile); }
+// Match title IDs, never localized display names. Both games use deferred
+// readback, but only Nano has evidence for socket library recovery.
+inline bool isNano(uint64_t id) {
+    return id==0x0005000010110100ULL || id==0x0005000010110600ULL || id==0x0005000010136400ULL;
+}
+inline bool isCave(uint64_t id) {
+    return id==0x000500001010FA00ULL || id==0x000500001012B500ULL || id==0x0005000010135600ULL;
+}
+inline bool isCaveTitle(){ return isCave(titleId); }
+inline bool asyncCapture(){ return isNano(titleId) || isCaveTitle(); }
+inline bool isNanoTitle() { return isNano(titleId); }
+#ifdef NANO_HOST_TEST
+inline constexpr char nanoPath[]="nano071.log";
+#else
+inline constexpr char nanoPath[]="fs:/vol/external01/wiiu/nano071.log";
+#endif
+inline const char *captureLog(){
+#ifdef NANO_HOST_TEST
+    return isCaveTitle() ? "cave071.log" : nanoPath;
+#else
+    return isCaveTitle() ? "fs:/vol/external01/wiiu/cave071.log" : nanoPath;
+#endif
+}
 inline bool logging() {
     const auto mode=logMode.load();
     return mode==On || (mode==FromFile && fileLogging.load());

@@ -1,3 +1,6 @@
+#include "nano_log.h"
+#include "nano_async.h"
+#include "frame_trace.h"
 #include "sd_warmup.h"
 #include "discord.h"
 #include "runtime_options.h"
@@ -13,6 +16,7 @@
 #include <coreinit/title.h>
 
 #include <malloc.h>
+#include "nano_pool.h"
 
 FSIOThreadData gThreadData;
 std::atomic<bool> gThreadsRunning{false};
@@ -69,18 +73,32 @@ struct Frame {
     Discord::Item pending{};
 
     bool tv() const { return m->scanTarget == GX2_SCAN_TARGET_TV; }
+    void recycle() {
+        if (RuntimeOptions::asyncCapture()) NanoPool::get(tv()).prepare(m->sourceBuffer);
+        else if (m->sourceBuffer) MEMFreeToMappedMemory(m->sourceBuffer);
+        m->sourceBuffer=nullptr;
+    }
     bool prepare() {
         m->timing.saving = fsNow();
         m->timing.width=m->width;
         m->timing.height=m->height;
+        if (RuntimeOptions::asyncCapture()) {
+            const auto &tm=m->time;
+            std::snprintf(m->timing.captureClock,sizeof(m->timing.captureClock),"%02u.%02u.%02u.%03u",
+                unsigned(tm.tm_hour)%24,unsigned(tm.tm_min)%60,unsigned(tm.tm_sec)%60,unsigned(tm.tm_msec)%1000);
+            if (m->timing.nanoDrop) return false;
+            if (!NanoAsync::overwritten(reinterpret_cast<const uint32_t *>(m->sourceBuffer),m->width,m->height,m->pitch)) {
+                m->timing.nanoDrop="unchanged_pixels";
+                return false;
+            }
+        }
         path.clear();
         if (!getPath(m->scanTarget,m->outputFormat,path,m->time)) return false;
         image = preparePicture(m->sourceBuffer,m->width,m->height,m->pitch,m->format,
                                m->outputFormat,m->convertRGBtoSRGB,m->timing);
         if (!image) return false;
         // GD owns a complete RGB copy. Release the mapped GPU copy immediately.
-        MEMFreeToMappedMemory(m->sourceBuffer);
-        m->sourceBuffer = nullptr;
+        recycle();
         if (m->outputFormat == IMAGE_OUTPUT_FORMAT_PNG && Discord::earlyUpload()) {
             triedJpeg = true;
             prepareJpeg(image,jpeg);
@@ -98,7 +116,7 @@ struct Frame {
             prepareJpeg(image,jpeg);
         }
         if (image) gdImageDestroy(image);
-        if (m->sourceBuffer) MEMFreeToMappedMemory(m->sourceBuffer);
+        if (m->sourceBuffer || t.nanoDrop) recycle();
         const auto start = fsNow();
         const char *screen = tv() ? "TV" : "GamePad";
         const auto text = string_format(ok ? "\ue01e %s screenshot saved to SD." :
@@ -112,6 +130,10 @@ struct Frame {
                 NotificationModule_UpdateDynamicNotificationBackgroundColor(handle,COLOR_RED);
                 NotificationModule_FinishDynamicNotificationWithShake(handle,2.0f,0.5f);
             }
+        } else if (RuntimeOptions::asyncCapture()) {
+            if (ok) NotificationModule_AddInfoNotification(text.c_str());
+            else if (t.nanoDrop) NotificationModule_AddErrorNotification(tv()?"TV copy discarded.":"GamePad copy discarded.");
+            else NotificationModule_AddErrorNotification(text.c_str());
         } else if (!ok) {
             NotificationModule_AddErrorNotification(text.c_str());
         }
@@ -124,6 +146,20 @@ struct Frame {
             // on the early path gets a single retry using the retained JPEG.
             Discord::enqueue(path,tv(),m->uploadPair,t,jpeg,false);
         }
+        if (RuntimeOptions::asyncCapture() && RuntimeOptions::logging() && !t.uploadQueued) {
+            NanoLogGuard lock(true);
+            const auto trace=FrameTrace::read(uint32_t(t.request),uint32_t(t.saveDone),uint32_t(fsNow()));
+            if (FILE *f=std::fopen(RuntimeOptions::captureLog(),"a")) {
+                std::fprintf(f,"pair=%u screen=%s build=%s upload=%s capture_clock=%s sd_ok=%d result=%s request_ms=%lld submit_ms=%u async_ms=%lld checks=%u capture_ms=%lld sd_done_ms=%lld png_bytes=%u width=%u height=%u base_peak_ms=%u peak_ms=%u over25=%u prep_ms=%u layout_ms=%u cpu_inv_ms=%u copy_ms=%u gpu_inv_ms=%u stamp_ms=%u poll_sub_max_ms=%u poll_ret_max_ms=%u readback_ms=%u scan_max_ms=%u swap_max_ms=%u outside_max_ms=%u retired_at_decision=%d\n",
+                    unsigned(m->uploadPair),screen,"071",Discord::enabled()?"not_queued":"off",t.captureClock,int(ok),t.nanoDrop?t.nanoDrop:(ok?"saved":"save_error"),
+                    (long long)t.request,t.nanoSubmitMs,(long long)t.gpuMs,t.nanoChecks,
+                    (long long)(t.copied-t.request),(long long)(t.saveDone-t.request),unsigned(t.pngBytes),
+                    unsigned(t.width),unsigned(t.height),unsigned(trace.before.peak),unsigned(trace.during.peak),unsigned(trace.during.over25),
+                    t.prepMs,t.layoutMs,t.cpuInvMs,t.copyMs,t.gpuInvMs,t.stampMs,t.submittedMs,t.retiredMs,
+                    t.readbackMs,t.scanMs,t.swapMs,t.gapMs,int(t.targetReached));
+                std::fclose(f);
+            } else NotificationModule_AddErrorNotification("Log unavailable.");
+        }
         // Do not wait for the overlay's frame-driven fade-out callback.
         markSaveComplete(m->scanTarget);
         free(m);
@@ -134,6 +170,7 @@ struct Frame {
 
 template<typename Arg>
 static int32_t fsIOThreadCallback([[maybe_unused]] int argc, Arg argv) {
+    if (RuntimeOptions::asyncCapture()) NanoPool::prepareBoth();
     auto *magic = ((FSIOThreadData *) argv);
     OSMessage recv{};
     bool buffered = false;

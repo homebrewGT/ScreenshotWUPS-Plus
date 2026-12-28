@@ -140,16 +140,31 @@ struct Session {
         address.sin_port = htons(testPort);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 #else
-        addrinfo hints{}, *list = nullptr;
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        int dnsResult=getaddrinfo(host, nullptr, &hints, &list);
-        measure->dns=clockMs()-tick;
-        if (dnsResult || !list) return DNS;
-        bool found = list->ai_addr && list->ai_addrlen >= sizeof(address) && list->ai_family == AF_INET;
-        if (found) memcpy(&address, list->ai_addr, sizeof(address));
-        freeaddrinfo(list);
-        if (!found) return DNS;
+        auto &m=*measure;
+        auto resolve=[&] {
+            addrinfo hints{}, *list=nullptr;
+            hints.ai_family=AF_INET;
+            hints.ai_socktype=SOCK_STREAM;
+            ++m.dnsAttempts;
+            auto start=clockMs();
+            errno=0;
+            m.dnsRc=getaddrinfo(host,nullptr,&hints,&list);
+            m.dnsErr=m.dnsRc ? errno : 0;
+            m.dns+=clockMs()-start;
+            if (m.dnsRc) return false;
+            if (!list) { m.dnsRc=-10001; return false; }
+            bool found=false;
+            for (auto *a=list;a;a=a->ai_next) {
+                if (!a->ai_addr || a->ai_addrlen<sizeof(address) || a->ai_family!=AF_INET) continue;
+                memcpy(&address,a->ai_addr,sizeof(address));
+                found=true;
+                break;
+            }
+            freeaddrinfo(list);
+            if (!found) m.dnsRc=-10002;
+            return found;
+        };
+        if (!resolve()) return DNS;
         address.sin_port = htons(443);
 #endif
         tick=clockMs();
@@ -159,14 +174,21 @@ struct Session {
         {
             Timer tcpTimer(clockMs, measure->tcp);
             fd = socket(AF_INET, SOCK_STREAM, 0);
-            if (fd < 0 || fd >= FD_SETSIZE || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) return Connect;
+            if (fd >= FD_SETSIZE) { measure->socketError=EMFILE; return Connect; }
+            if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { measure->socketError=errno; return Connect; }
             deadline = clockMs() + 8000;
             if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) {
                 if ((errno != EINPROGRESS && errno != EWOULDBLOCK && errno != EALREADY) ||
-                    !waitFor(MBEDTLS_ERR_SSL_WANT_WRITE)) return Connect;
+                    !waitFor(MBEDTLS_ERR_SSL_WANT_WRITE)) {
+                    measure->socketError=active()?errno:ETIMEDOUT;
+                    return Connect;
+                }
                 int error = 0;
                 socklen_t length = sizeof(error);
-                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) || error) return Connect;
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) || error) {
+                    measure->socketError=error ? error : errno;
+                    return Connect;
+                }
             }
         }
         Timer tlsTimer(clockMs, measure->tls);
@@ -180,8 +202,12 @@ struct Session {
         deadline = clockMs() + 20000;
         while (active()) {
             int rc = mbedtls_ssl_handshake(&ssl);
-            if (!rc) return mbedtls_ssl_get_verify_result(&ssl) == 0 ? 0 : TLS;
-            if (!waitFor(rc)) break;
+            measure->tlsRc=rc;
+            if (!rc) {
+                measure->verify=mbedtls_ssl_get_verify_result(&ssl);
+                return measure->verify==0 ? 0 : TLS;
+            }
+            if (!waitFor(rc)) { measure->verify=mbedtls_ssl_get_verify_result(&ssl); break; }
         }
         return TLS;
     }
@@ -344,7 +370,7 @@ int upload(const Endpoint &endpoint, FILE *image, const char *extension, bool tv
         end.clear();
         type = std::string("image/") + mime;
     }
-    std::string headers = "POST "+path+" HTTP/1.1\r\nHost: "+host+"\r\nUser-Agent: ScreenshotWUPS/0.7.0\r\n"
+    std::string headers = "POST "+path+" HTTP/1.1\r\nHost: "+host+"\r\nUser-Agent: ScreenshotWUPS/0.7.1\r\n"
                           "Connection: "+(keep ? "keep-alive" : "close")+"\r\nContent-Type: "+type+
                           "\r\nContent-Length: "+std::to_string(start.size()+length+end.size())+"\r\n\r\n";
     {

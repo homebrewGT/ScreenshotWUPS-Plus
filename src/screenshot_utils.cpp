@@ -1,4 +1,10 @@
 #include "sd_warmup.h"
+#include "nano_async.h"
+#include "runtime_options.h"
+#include <gx2/state.h>
+#include <gx2/displaylist.h>
+#include <coreinit/core.h>
+#include <cstring>
 #include "screenshot_utils.h"
 #include "sd_save.h"
 #include "stream_png.h"
@@ -12,6 +18,8 @@
 #include <notifications/notifications.h>
 
 #include <coreinit/cache.h>
+#include "nano_pool.h"
+#include "nano_metrics.h"
 #include <gx2/event.h>
 #include <gx2/mem.h>
 
@@ -53,8 +61,14 @@ void RequestScreenshot() {
             gNotAvailableNotificationDisplayed = true;
         }
     } else {
-        // Do not capture half a pair while the other screen is still saving.
-        if (gImageSource == IMAGE_SOURCE_TV_AND_DRC && !gBlockDRCScreenshots &&
+        if (RuntimeOptions::asyncCapture()) {
+            const bool tv=gImageSource!=IMAGE_SOURCE_DRC;
+            const bool pad=gImageSource!=IMAGE_SOURCE_TV && !gBlockDRCScreenshots;
+            const bool busy=(tv && gTakeScreenshotTV.state!=SCREENSHOT_STATE_READY) ||
+                            (pad && gTakeScreenshotDRC.state!=SCREENSHOT_STATE_READY);
+            if (!NanoAdmission::admit(busy,NanoMetrics::now())) return;
+            NanoMetrics::reset();
+        } else if (gImageSource == IMAGE_SOURCE_TV_AND_DRC && !gBlockDRCScreenshots &&
             (gTakeScreenshotTV.state != SCREENSHOT_STATE_READY || gTakeScreenshotDRC.state != SCREENSHOT_STATE_READY)) {
             if (!gInProgressNotificationDisplayedTV) {
                 gInProgressNotificationDisplayedTV = true;
@@ -332,12 +346,179 @@ void markSaveComplete(GX2ScanTarget scanTarget) {
     OSMemoryBarrier();
 }
 
+// One in-flight destination per display. The message belongs to the save
+// queue after dispatch. The allocation can outlive a discarded message:
+// a timeout tells us nothing about whether GX2 has stopped writing.
+namespace {
+struct NanoSlot {
+    SaveScreenshotMessage *msg=nullptr;
+    NanoAsync::Ticket ticket{};
+    uint32_t bytes=0;
+    void *held=nullptr;
+};
+NanoSlot nanoSlots[2]{};
+std::atomic_flag nanoBusy=ATOMIC_FLAG_INIT;
+struct NanoGuard {
+    bool acquired=!nanoBusy.test_and_set(std::memory_order_acquire);
+    ~NanoGuard(){ if(acquired) nanoBusy.clear(std::memory_order_release); }
+};
+int64_t nanoNow(){ return OSTicksToMilliseconds(OSGetSystemTime()); }
+void dispatchNano(SaveScreenshotMessage *m,const char *drop) {
+    m->timing.scanMs=NanoMetrics::scan.load();
+    m->timing.swapMs=NanoMetrics::swap.load();
+    m->timing.gapMs=NanoMetrics::gap.load();
+    m->timing.nanoDrop=drop;
+    m->timing.copied=nanoNow();
+    if (!sendMessageToThread(m)) {
+        if(m->sourceBuffer) MEMFreeToMappedMemory(m->sourceBuffer);
+        markSaveComplete(m->scanTarget);
+        free(m);
+        NotificationModule_AddErrorNotification("Save queue unavailable.");
+    }
+}
+bool queueNano(GX2ColorBuffer *src,GX2ScanTarget screen,GX2SurfaceFormat format,const OSCalendarTime &time) {
+    NanoGuard guard;
+    if (!guard.acquired) return false;
+    const bool tv=screen==GX2_SCAN_TARGET_TV;
+    auto &slot=nanoSlots[tv?0:1];
+    auto &request=tv ? gTakeScreenshotTV : gTakeScreenshotDRC;
+    if (slot.msg || request.state!=SCREENSHOT_STATE_REQUESTED) return true;
+    auto *m=static_cast<SaveScreenshotMessage *>(calloc(1,sizeof(SaveScreenshotMessage)));
+    if (!m) { NotificationModule_AddErrorNotification("No memory."); return false; }
+    request.state=SCREENSHOT_STATE_SAVING;
+    m->scanTarget=screen;
+    m->time=time;
+    m->uploadPair=request.uploadPair;
+    m->timing.request=request.requestedMs;
+    m->outputFormat=IMAGE_OUTPUT_FORMAT_PNG;
+    m->convertRGBtoSRGB=(format & 0x400)!=0;
+    const auto &s=src->surface;
+    m->width=s.width; m->height=s.height;
+    if (slot.held) { dispatchNano(m,"previous_pending"); return true; }
+    if (int(OSGetCoreId())!=GX2GetMainCoreId() || GX2GetDisplayListWriteStatus() ||
+        s.aa!=GX2_AA_MODE1X || s.dim!=GX2_SURFACE_DIM_TEXTURE_2D ||
+        src->viewMip || src->viewFirstSlice || s.width>1920 || s.height>1080 ||
+        (s.format!=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8 && s.format!=GX2_SURFACE_FORMAT_SRGB_R8_G8_B8_A8)) {
+        dispatchNano(m,"unsupported_surface_or_context");
+        return true;
+    }
+    GX2ColorBuffer out{};
+    auto &dst=out.surface;
+    auto &t=m->timing;
+    const auto start=nanoNow();
+    dst.dim=GX2_SURFACE_DIM_TEXTURE_2D;
+    dst.width=s.width; dst.height=s.height;
+    dst.depth=1; dst.mipLevels=1;
+    dst.use=(GX2SurfaceUse)(GX2_SURFACE_USE_COLOR_BUFFER|GX2_SURFACE_USE_TEXTURE);
+    dst.format=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+    dst.aa=GX2_AA_MODE1X;
+    dst.tileMode=GX2_TILE_MODE_LINEAR_ALIGNED;
+    out.viewNumSlices=1;
+    GX2CalcSurfaceSizeAndAlignment(&dst);
+    GX2InitColorBufferRegs(&out);
+    const auto layout=nanoNow();
+    t.layoutMs=unsigned(layout-start);
+    auto &pool=NanoPool::get(tv);
+    if (!s.height || !s.width || dst.pitch<s.width || dst.pitch>dst.imageSize/4/s.height ||
+        dst.imageSize>pool.capacity || !dst.alignment || 4096u%dst.alignment) {
+        dispatchNano(m,"layout"); return true;
+    }
+    dst.image=pool.take(dst.imageSize,dst.alignment,t.prepMs);
+    if(!dst.image){ dispatchNano(m,"pool_empty"); return true; }
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU,dst.image,dst.imageSize);
+    const auto cpu=nanoNow();
+    t.cpuInvMs=unsigned(cpu-layout);
+    GX2CopySurface(&src->surface,src->viewMip,src->viewFirstSlice,&dst,0,0);
+    const auto copied=nanoNow();
+    t.copyMs=unsigned(copied-cpu);
+    GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER,dst.image,dst.imageSize);
+    const auto inv=nanoNow();
+    t.gpuInvMs=unsigned(inv-copied);
+    // No DrawDone, forced flush, timestamp wait, or polling loop.
+    const auto baseline=GX2GetLastSubmittedTimeStamp();
+    const auto now=nanoNow();
+    t.stampMs=unsigned(now-inv);
+    m->timing.nanoSubmitMs=unsigned(now-start);
+    m->pitch=out.surface.pitch;
+    m->format=out.surface.format;
+    slot.bytes=out.surface.imageSize;
+    slot.ticket={baseline,now};
+    slot.held=out.surface.image;
+    slot.msg=m;
+    return true;
+}
+} // namespace
+
+// Sample on subsequent swaps instead of blocking the render thread.
+// Submission/retirement timestamps approximate progress, not a per-copy
+// fence. Keep the destination quarantined if retirement is uncertain.
+void pollNanoCapture() {
+    WorkerGate::Lease lease(captureGate);
+    if (!lease) return;
+    NanoGuard guard;
+    if (!guard.acquired || (!nanoSlots[0].held && !nanoSlots[1].held)) return;
+    const auto before=nanoNow();
+    const auto submitted=GX2GetLastSubmittedTimeStamp();
+    const auto mid=nanoNow();
+    const auto retired=GX2GetRetiredTimeStamp();
+    const auto now=nanoNow();
+    for (auto &slot:nanoSlots) {
+        if (!slot.held) continue;
+        auto &ticket=slot.ticket;
+        if (slot.msg) {
+            auto &t=slot.msg->timing;
+            if (unsigned(mid-before)>t.submittedMs) t.submittedMs=unsigned(mid-before);
+            if (unsigned(now-mid)>t.retiredMs) t.retiredMs=unsigned(now-mid);
+        }
+        const auto result=ticket.poll(submitted,retired,now);
+        if (result==NanoAsync::State::Pending) continue;
+        auto *m=slot.msg;
+        slot.msg=nullptr;
+        const bool safe=ticket.target>0 && retired>=ticket.target;
+        if (!m) {
+            if (safe) { MEMFreeToMappedMemory(slot.held); slot={}; }
+            continue;
+        }
+        m->timing.targetReached=safe;
+        m->timing.nanoChecks=ticket.checks;
+        m->timing.gpuMs=now-ticket.started;
+        if (!safe || result!=NanoAsync::State::Ready) {
+            const char *reason=ticket.target?"late_retirement":"no_submission";
+            if (safe) { MEMFreeToMappedMemory(slot.held); slot={}; }
+            dispatchNano(m,reason);
+            continue;
+        }
+        const bool fits=m->pitch>=m->width && m->pitch<=slot.bytes/4/m->height;
+        if (fits) {
+            const auto beginRead=nanoNow();
+            DCInvalidateRange(slot.held,slot.bytes);
+            m->timing.readbackMs=unsigned(nanoNow()-beginRead);
+            m->sourceBuffer=static_cast<uint8_t *>(slot.held);
+        } else MEMFreeToMappedMemory(slot.held);
+        slot={};
+        dispatchNano(m,fits?nullptr:"bad_pitch");
+    }
+}
+
+// Called after the capture gate has closed and all producers have left.
+// An unresolved GPU allocation must never be returned to the pool by us.
+void endNanoCapture() {
+    NanoPool::releaseBoth();
+    for(auto &slot:nanoSlots) {
+        if (slot.msg) free(slot.msg);
+        if (slot.held) DEBUG_FUNCTION_LINE_ERR("unresolved copy retained on exit");
+        slot={};
+    }
+}
+
 bool takeScreenshot(GX2ColorBuffer *srcBuffer, GX2ScanTarget scanTarget, GX2SurfaceFormat outputBufferSurfaceFormat, ImageOutputFormatEnum outputFormat, int quality, const OSCalendarTime &time) {
     WorkerGate::Lease lease(captureGate);
     if (!lease || !srcBuffer || !srcBuffer->surface.image || !srcBuffer->surface.width || !srcBuffer->surface.height || !gThreadData.setup) {
         DEBUG_FUNCTION_LINE_ERR("Missing capture buffer or inactive worker");
         return false;
     }
+    if (RuntimeOptions::asyncCapture())
+        return queueNano(srcBuffer,scanTarget,outputBufferSurfaceFormat,time);
     auto text = string_format("\ue01e Saving screenshot of the %s...", scanTarget == GX2_SCAN_TARGET_TV ? "TV" : "GamePad");
     NotificationModuleHandle screenshot{};
     NotificationModuleStatus err;

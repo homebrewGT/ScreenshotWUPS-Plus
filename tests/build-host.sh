@@ -22,3 +22,5 @@ g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/warmup.cpp src/endpoint.cpp -o 
 build/warmup-test
 g++ -std=c++20 -pthread -Wall -Wextra -Werror -Isrc tests/worker_gate.cpp -o build/gate-test
 build/gate-test
+sh tests/check-watch.sh
+sh tests/check-dns.sh

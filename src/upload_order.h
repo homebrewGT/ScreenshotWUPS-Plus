@@ -1,4 +1,5 @@
 #pragma once
+#include "nano_admission.h"
 #include "upload_image.h"
 #include <cstdint>
 #include <memory>
@@ -22,6 +23,12 @@ struct Job {
     bool saved = true;
     std::atomic<bool> complete{true};
     std::atomic<unsigned> refs{1};
+    // Keep admission closed across early uploads, queue failures and deferred logs.
+    bool tracked=false;
+    void trackNano(){
+        if (!tracked) { NanoAdmission::jobs.fetch_add(1); tracked=true; }
+    }
+    ~Job(){ if(tracked) NanoAdmission::jobs.fetch_sub(1); }
     void publish(const CaptureTiming &finalTime, bool success) {
         time = finalTime;
         saved = success;

@@ -2,6 +2,24 @@
 #include <cassert>
 using namespace Discord;
 int main() {
+    NanoAdmission::beginSession();
+    assert(NanoAdmission::available());
+    Item a(new Job{"early",true,1}), b(new Job{"late",false,1});
+    a->trackNano(); b->trackNano();
+    auto writer=retain(*a);
+    a.reset();
+    assert(NanoAdmission::jobs==2 && !NanoAdmission::available());
+    b.reset();
+    assert(!NanoAdmission::available());
+    writer.reset();
+    assert(NanoAdmission::available() && NanoAdmission::refused==2);
+    NanoAdmission::observe(854,480,30);
+    NanoAdmission::observe(854,480,50);
+    assert(!NanoAdmission::changes);
+    NanoAdmission::observe(1280,720,80);
+    assert(NanoAdmission::changes==1 && NanoAdmission::lastMs==80);
+    NanoAdmission::beginSession();
+    assert(!NanoAdmission::changes && !NanoAdmission::refused);
     UploadOrder q;
     std::string actual;
     auto add = [&](const char *label, bool tv, uint32_t id) {

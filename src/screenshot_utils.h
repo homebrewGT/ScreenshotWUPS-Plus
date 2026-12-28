@@ -18,5 +18,7 @@ bool writePicture(const std::string &path, gdImagePtr im, uint32_t width, uint32
 bool takeScreenshot(GX2ColorBuffer *srcBuffer, GX2ScanTarget scanTarget, GX2SurfaceFormat outputBufferSurfaceFormat, ImageOutputFormatEnum outputFormat, int quality, const OSCalendarTime &time);
 
 void RequestScreenshot();
+void pollNanoCapture();
+void endNanoCapture();
 void markSaveComplete(GX2ScanTarget scanTarget);
 void InitDRCAttachCallbacks();

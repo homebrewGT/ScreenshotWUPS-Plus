@@ -2,16 +2,22 @@
 
 Capture the TV and GamePad on Wii U and optionally share screenshots with Discord directly from the console. No computer needs to stay running.
 
-**v0.7.0 · Release for Aroma**
+**v0.7.1 · Release for Aroma**
 [Setup](START-HERE.md) · [Upgrade and test](UPDATE.md) · [Windows build](NATIVE-WINDOWS.md) · [Review notes](UPSTREAM.md)
 
 This is homebrewGT’s fork of [ScreenshotWUPS by Maschell](https://github.com/wiiu-env/ScreenshotWUPS). The original capture controls and per-game, per-day screenshot folders are preserved. Sharing was inspired by [sys-screenuploader](https://github.com/bakatrouble/sys-screenuploader).
+
+## Nano Assault Neo and The Cave
+
+Both games use deferred capture and skip SD warmup. Wait for saving and sharing to finish before pressing again. The plugin can skip busy requests or discard an incomplete copy. Only Nano checks for socket library cleanup before uploading. This does not restore discontinued online rankings.
+
+homebrewGT tested development builds extensively on a real Wii U, including cold boots, Game Over, repeated presses, game switches and Discord delivery. See [hardware results and known limitations](UPSTREAM.md).
 
 ## Install
 
 1. Use an up-to-date Aroma environment with [WiiUPluginLoaderBackend](https://github.com/wiiu-env/WiiUPluginLoaderBackend), [MemoryMappingModule](https://github.com/wiiu-env/MemoryMappingModule) and [NotificationModule](https://github.com/wiiu-env/NotificationModule).
 2. Download the [community ZIP](https://github.com/homebrewGT/ScreenshotWUPS-Plus/releases/latest) and extract `screenshot.wps`, or build it locally. With the console off, back up the original outside the plugins directory. Put the replacement in `sd:/wiiu/environments/aroma/plugins/`. Load only one screenshot plugin.
-3. Open Aroma with **L + D-pad Down + Minus** and select **ScreenshotWUPS+ v0.7.0**. Fresh installs use **TV + D-pad Left** to capture both screens in PNG. Existing preferences carry over.
+3. Open Aroma with **L + D-pad Down + Minus** and select **ScreenshotWUPS+ v0.7.1**. Fresh installs use **TV + D-pad Left** to capture both screens in PNG. Existing preferences carry over.
 4. Optional sharing requires [private setup](START-HERE.md) and the **Auto-upload screenshots** switch. Before enabling it, verify the destination in a private channel. Anything visible on the selected screens can be posted.
 
 ## Features
@@ -46,4 +52,4 @@ Original plugin by Maschell. ScreenshotWUPS+ maintained by homebrewGT. See [GPL-
 
 ## Community packaging
 
-After a successful native build, run `bash package-community.sh native-output/screenshot.wps` from the project in MSYS2. For a Docker build run `bash package-community.sh`. Share the contents of `dist/ScreenshotWUPS-Plus-v0.7.0` with the matching source revision. This script uses a fixed file list and refuses to merge into a previous package.
+After a successful native build, run `bash package-community.sh native-output/screenshot.wps` from the project in MSYS2. For a Docker build run `bash package-community.sh`. Share the contents of `dist/ScreenshotWUPS-Plus-v0.7.1` with the matching source revision. This script uses a fixed file list and refuses to merge into a previous package.
